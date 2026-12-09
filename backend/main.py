@@ -1,3 +1,9 @@
+"""LearnPilot 後端 API 進入點。
+
+負責建立 FastAPI 應用程式、設定 CORS、掛載各功能路由（帳號、資料表 CRUD、
+AI 對話規劃、密碼重設、學習報告、學習回饋），並提供讀書計畫的解析、序列化、
+產生與完成勾選等端點。啟動方式：uvicorn main:app
+"""
 import os
 import json
 from datetime import date
@@ -12,12 +18,16 @@ from learning_context import personal_learning_context, GUIDANCE
 from learning_metrics import log_views
 from planning import build_rule_based_plan, editable_plan_data, serialize_editable_plan, schedule_available, ensure_study_content, fit_calendar_slots, plan_daily_starts, plan_availability
 
+# 先載入 .env，database 模組讀取 DATABASE_PATH 時才拿得到設定，因此 import 放在這之後。
 load_dotenv()
 from database import initialize, add_routes, current_user, connect
 initialize()
 app = FastAPI(title="LearnPilot API")
+# 只允許前端來源（預設 Vite 開發伺服器 5173）帶 cookie 呼叫 API。
 app.add_middleware(CORSMiddleware, allow_origins=os.getenv("FRONTEND_ORIGINS", "http://localhost:5173").split(","), allow_credentials=True, allow_methods=["POST", "GET", "PATCH", "DELETE"], allow_headers=["Content-Type"])
 
+# 計畫相關端點共用的請求內容：原始計畫文字、週起始日、可編輯項目、備註、
+# 固定事項、每日開始時間與可用時段。
 class PlanRequest(BaseModel):
     content: str = ""
     week_start: date
@@ -27,16 +37,19 @@ class PlanRequest(BaseModel):
     daily_starts: dict[str, str] = {}
     availability_windows: list[dict] | None = None
 
+# 單一讀書項目的完成狀態。original_content 用來比對計畫是否已被其他視窗修改（樂觀鎖）。
 class CompletionRequest(BaseModel):
     model_config = ConfigDict(extra='forbid')
     completed: StrictBool
     original_content: str = Field(min_length=1, max_length=500000)
 
+# 一次勾選多個讀書項目為完成；item_ids 必須是正整數，最多 1000 筆。
 class BulkCompletionRequest(BaseModel):
     model_config = ConfigDict(extra='forbid')
     item_ids: list[Annotated[int, Field(strict=True, gt=0)]] = Field(min_length=1, max_length=1000)
     original_content: str = Field(min_length=1, max_length=500000)
 
+# 掛載帳號與通用資料表路由，以及其他功能模組的 router。
 add_routes(app)
 from chat_planner import router as chat_router
 app.include_router(chat_router)
@@ -48,10 +61,12 @@ app.include_router(reports_router)
 from feedback import router as feedback_router
 app.include_router(feedback_router)
 
+# 健康檢查，供啟動腳本確認後端已就緒。
 @app.get("/health")
 def health():
     return {"ok": True}
 
+# 讀取某份計畫拆解後的項目清單，連同備註、每日開始時間與可用時段。
 @app.get('/plans/{plan_id}/items')
 def read_plan_items(plan_id: int, user=Depends(current_user)):
     with connect() as c:
@@ -62,6 +77,10 @@ def read_plan_items(plan_id: int, user=Depends(current_user)):
         return {'items': item_rows(c, plan_id), 'notes': notes, 'daily_starts': starts, 'availability_windows': windows}
 
 
+# 設定單一讀書項目的完成狀態，並同步學習紀錄：
+# - 勾選完成：若尚無紀錄，依預計分鐘自動新增一筆 study_logs（time_source='planned'）。
+# - 取消完成：刪除該項目自動產生的學習紀錄。
+# finalize=False 時只更新資料不回傳結果，供批次勾選在最後統一重算。
 def save_item_completion(c, plan, item_id, p, user, finalize=True):
     if plan['content'] != p.original_content:
         raise HTTPException(409, '計畫已變更，請重新整理後再勾選。')
@@ -80,12 +99,14 @@ def save_item_completion(c, plan, item_id, p, user, finalize=True):
              ('讀書計畫完成自動紀錄：' + item['content'])[:20000], item_id, minutes, 'planned'))
     elif not p.completed and log:
         c.execute('DELETE FROM study_logs WHERE id=? AND user_id=?', (log['id'], user['id']))
+    # 已完成的項目保留原本的完成時間，避免重複勾選時被覆蓋。
     completed_at = (item['completed_at'] or timestamp()) if p.completed else None
     c.execute('UPDATE plan_items SET completed_at=? WHERE id=?', (completed_at, item_id))
     if finalize:
         return completion_result(c, plan, user)
 
 
+# 依最新項目狀態重新序列化計畫文字並寫回 plans，回傳計畫、項目與學習紀錄給前端更新畫面。
 def completion_result(c, plan, user):
     rows = item_rows(c, plan['id'])
     try:
@@ -99,6 +120,7 @@ def completion_result(c, plan, user):
     return {'plan': updated, 'items': rows, 'study_logs': logs}
 
 
+# 批次將多個讀書項目標記為完成。BEGIN IMMEDIATE 先取得寫入鎖，避免併發勾選互相覆蓋。
 @app.patch('/plans/{plan_id}/items/completion')
 def complete_items(plan_id: int, p: BulkCompletionRequest, user=Depends(current_user)):
     with connect() as c:
@@ -107,11 +129,13 @@ def complete_items(plan_id: int, p: BulkCompletionRequest, user=Depends(current_
         if not plan:
             raise HTTPException(404, '計畫不存在')
         completion = CompletionRequest(completed=True, original_content=p.original_content)
+        # dict.fromkeys 可去除重複 id 並保留原順序。
         for item_id in dict.fromkeys(p.item_ids):
             save_item_completion(c, plan, item_id, completion, user, finalize=False)
         return completion_result(c, plan, user)
 
 
+# 以項目 id 切換單一讀書項目的完成狀態（目前前端使用的版本）。
 @app.patch('/plan-items/{item_id}/completion')
 def complete_item_by_id(item_id: int, p: CompletionRequest, user=Depends(current_user)):
     with connect() as c:
@@ -122,7 +146,7 @@ def complete_item_by_id(item_id: int, p: CompletionRequest, user=Depends(current
         return save_item_completion(c, plan, item_id, p, user)
 
 
-# Retain the old positional route while existing local frontends are updated.
+# 舊版以「項目在計畫中的位置」指定項目的路由，保留給尚未更新的本機前端使用。
 @app.patch('/plans/{plan_id}/items/{item_index}/completion')
 def complete_item(plan_id: int, item_index: int, p: CompletionRequest, user=Depends(current_user)):
     with connect() as c:
@@ -137,6 +161,7 @@ def complete_item(plan_id: int, item_index: int, p: CompletionRequest, user=Depe
             raise HTTPException(404, '讀書項目不存在')
         return save_item_completion(c, plan, item['id'], p, user)
 
+# 把計畫文字解析成可在行事曆編輯的項目，並套用每日開始時間與可用時段排入時間格。
 @app.post("/plans/parse")
 async def parse(p: PlanRequest, user=Depends(current_user)):
     try:
@@ -147,6 +172,7 @@ async def parse(p: PlanRequest, user=Depends(current_user)):
     except ValueError as e:
         raise HTTPException(422, str(e))
 
+# 把前端編輯後的項目轉回計畫文字格式，供儲存。
 @app.post("/plans/serialize")
 async def serialize(p: PlanRequest, user=Depends(current_user)):
     try:
@@ -155,6 +181,11 @@ async def serialize(p: PlanRequest, user=Depends(current_user)):
     except ValueError as e:
         raise HTTPException(422, str(e))
 
+# 產生下一週讀書計畫：
+# 1. 讀取目標、學習紀錄與個人學習脈絡；沒有目標就無法規劃。
+# 2. 先以規則式規劃作為保底結果；若有設定 AI 金鑰，改請 AI 產生。
+# 3. AI 失敗或回傳格式無法解析時，退回規則式規劃並附上警告。
+# 4. 補齊讀書內容後，避開固定事項排入可用時間，回報未能安排的分鐘數。
 @app.post("/plans/generate")
 async def generate(p: PlanRequest, user=Depends(current_user)):
     with connect() as c:
@@ -164,6 +195,7 @@ async def generate(p: PlanRequest, user=Depends(current_user)):
     if goals.empty:
         raise HTTPException(422, "請先設定至少一個學習目標")
     try:
+        # 先用空清單試排一次，只為了提早驗證固定事項與每日開始時間的格式。
         schedule_available([], p.fixed_items, p.week_start, p.daily_starts)
     except ValueError as e:
         raise HTTPException(422, str(e))
@@ -190,6 +222,7 @@ async def generate(p: PlanRequest, user=Depends(current_user)):
     return {"content": content, "items": rows, "notes": notes, "source": source, "warning": warning}
 
 
+# 查詢目前登入者的學習紀錄，可依科目、日期區間與關鍵字（科目、筆記、回饋主題與困難點）篩選。
 @app.get('/users/{user_id}/study-logs')
 def user_study_logs(user_id: int, subject: str = '', from_date: date | None = None, to_date: date | None = None, q: str = '', user=Depends(current_user)):
     if user_id != user['id']:
@@ -204,6 +237,7 @@ def user_study_logs(user_id: int, subject: str = '', from_date: date | None = No
     if to_date:
         clauses.append('study_date<=?'); params.append(str(to_date))
     if q.strip():
+        # 跳脫 LIKE 的萬用字元（\ % _），讓使用者輸入的關鍵字只做字面比對。
         term = q.strip().replace('\\', '\\\\').replace('%', '\\%').replace('_', '\\_')
         clauses.append("(subject LIKE ? ESCAPE '\\' OR note LIKE ? ESCAPE '\\' OR EXISTS(SELECT 1 FROM learning_feedback f WHERE f.study_log_id=study_logs.id AND (f.topic LIKE ? ESCAPE '\\' OR f.difficulty LIKE ? ESCAPE '\\')))")
         params.extend(['%'+term+'%']*4)

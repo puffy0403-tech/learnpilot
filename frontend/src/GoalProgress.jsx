@@ -1,11 +1,16 @@
+/**
+ * 每週目標進度條：上方為目標時數，下方以使用者頭像標示目前進度位置。
+ */
 import React, {useState} from 'react';
 
 export default function GoalProgress({done, goal, subject, user}) {
+  // 大頭照載入失敗時改顯示預設頭像。
   const [failedPhoto, setFailedPhoto] = useState(null);
   const photo = user.user_metadata?.profile_photo;
   const name = user.user_metadata?.display_name || user.email;
   const actual=Number.isFinite(done)?Math.max(0,done):0;
   const target=Number.isFinite(goal)?Math.max(0,goal):0;
+  // 超過目標時以實際時數為滿格，讓目標與進度兩條長條使用同一個比例尺。
   const scale=Math.max(actual,target)||1;
   const fraction=actual/scale;
   const percent=target>0?Math.round(actual/target*100):0;

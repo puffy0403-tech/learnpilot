@@ -1,3 +1,4 @@
+"""測試：計畫綁定的原始對話快照、接續對話與計畫搜尋。"""
 import pytest
 from fastapi import HTTPException
 from fastapi.testclient import TestClient

@@ -1,12 +1,18 @@
+/**
+ * AI 規劃對話頁：與 AI 教練對話釐清需求，產生可匯入計畫編輯區的週計畫草稿。
+ */
 import React,{useEffect,useRef,useState} from 'react';
 import {Reservations} from './features.jsx';
 import DailyPlan from './DailyPlan.jsx';
 
+// 對話尚未開始時提供的範例需求。
 const examples=[
  '我這週要準備英文考試，但不知道怎麼分配單字、閱讀和聽力，可以先幫我釐清嗎？',
  '我平日只有晚上19:00到21:00可以讀書，週六下午14:00到17:00有空，想安排統計和Python。',
  '我常常把讀書計畫排太滿，想先討論優先順序和每天適合安排多少時間。'
 ];
+// 在前端先檢查固定事項：日期須在所選週、時間格式正確、不可跨午夜、彼此不可重疊。
+// 回傳第一個錯誤訊息，沒有錯誤則回傳空字串。
 export function reservationError(items,start){
  const end=new Date(start+'T00:00:00');end.setDate(end.getDate()+6);
  const last=`${end.getFullYear()}-${String(end.getMonth()+1).padStart(2,'0')}-${String(end.getDate()).padStart(2,'0')}`;
@@ -24,20 +30,29 @@ export function reservationError(items,start){
  return '';
 }
 
+// 對話規劃元件。週起始日、固定事項或每日開始時間變動時會重新載入該週對話。
 export default function PlanningChat({request,userId,start,setStart,fixed,setFixed,dailyStarts,onImport}){
  const [chat,setChat]=useState({messages:[],summary:'',ready:false,revision:0});
  const [reloadCount,refresh]=useState(0);
  const [config,configure]=useState(null),[text,setText]=useState(''),[pending,wait]=useState(''),[error,fail]=useState(''),[draft,setDraft]=useState(null),[loaded,load]=useState(false);
+ // sequence：每次重新載入時遞增，丟棄過期請求的結果；signature：目前的設定組合，
+ // 設定改變後，進行中的請求結果不會再套用。
  const sequence=useRef(0),bottom=useRef(null);
  const signature=JSON.stringify({userId,start,fixed,dailyStarts});
  const current=useRef(signature);current.current=signature;
  useEffect(()=>{const id=++sequence.current;load(false);fail('');setDraft(null);setText('');setChat({messages:[],summary:'',ready:false,revision:0});configure(null);wait('');request('/planning-chat?week_start='+encodeURIComponent(start),undefined,'GET').then(r=>{if(sequence.current===id){setChat(r);configure(r.ai);load(true)}}).catch(e=>{if(sequence.current===id)fail(e.message)});return()=>{sequence.current++}},[start,userId,reloadCount]);
+ // 設定改變後，舊草稿已不適用，清掉。
  useEffect(()=>{setDraft(null)},[signature]);
  useEffect(()=>{bottom.current?.scrollIntoView({block:'nearest',behavior:'smooth'})},[chat.messages.length,pending]);
+ // 送給後端的共用內容；fixed_items_authoritative=true 表示以介面上的固定事項為準。
  const context=()=>({week_start:start,fixed_items:fixed,fixed_items_authoritative:true,daily_starts:dailyStarts,revision:chat.revision});
+ // 執行一個 AI 請求：顯示等待訊息、處理錯誤；傳入的 active() 可判斷結果是否仍適用。
  async function run(kind,fn){if(pending)return;const id=sequence.current,sig=signature;wait(kind);fail('');try{await fn(()=>sequence.current===id&&current.current===sig)}catch(e){if(sequence.current===id)fail(e.message)}finally{if(sequence.current===id)wait('')}}
+ // 傳送一則對話訊息。
  const send=e=>{e.preventDefault();if(!text.trim()||reservationError(fixed,start))return;run('正在整理你的需求…',async active=>{const r=await request('/planning-chat/message',{...context(),message:text.trim()});if(active()){setChat(r);setText('');setDraft(null)}})};
+ // 依目前對話產生計畫草稿。
  const makeDraft=()=>{if(reservationError(fixed,start))return;return run('正在依照對話安排讀書時段…',async active=>{const r=await request('/planning-chat/generate',context());if(active())setDraft(r)})};
+ // 清除這一週的對話，重新開始。
  const reset=()=>{if(!window.confirm('清除這一週的規劃對話？已儲存的讀書計畫會保留。'))return;run('正在開始新對話…',async active=>{const r=await request('/planning-chat/reset',context());if(active()){setChat(r);setDraft(null);setText('')}})};
  const fixedError=reservationError(fixed,start);
  const disabled=!!pending||!loaded||!config?.configured||!!fixedError;

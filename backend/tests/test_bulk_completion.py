@@ -1,3 +1,4 @@
+"""測試：在日曆一次將多個讀書項目標記為完成（批次完成 API）。"""
 import pytest
 from fastapi.testclient import TestClient
 import database

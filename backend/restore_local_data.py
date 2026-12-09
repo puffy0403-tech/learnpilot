@@ -1,4 +1,4 @@
-"""Run locally after closing LearnPilot; never uploads database contents."""
+"""本機資料還原工具：關閉 LearnPilot 後執行，資料庫內容不會上傳到任何地方。"""
 import socket
 from pathlib import Path
 from tkinter import Tk, filedialog, messagebox
@@ -10,6 +10,10 @@ from database import DB_PATH
 from local_storage import inspect_database, restore_database
 
 
+# 以 Tk 對話框引導使用者選取舊資料庫並還原：
+# 1. 確認後端已關閉（8000 連接埠沒有在使用）。
+# 2. 選取舊的 learnpilot.db，檢查內容並顯示帳號與紀錄數量。
+# 3. 使用者確認後，先備份目前資料庫再整份替換。
 def main():
     root = Tk()
     root.withdraw()

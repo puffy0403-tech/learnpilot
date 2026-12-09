@@ -1,6 +1,10 @@
+/**
+ * 以「日期分組」顯示計畫項目的文字版檢視，以及計畫的分析與調整建議。
+ */
 import React from 'react';
 
 const weekdays = ['週日', '週一', '週二', '週三', '週四', '週五', '週六'];
+// 項目類型；舊資料沒有 kind 時依科目名稱判斷。
 const kindOf = item => item.kind || ({'保留空白': 'blocked', '固定待辦': 'todo'}[item.subject]) || 'study';
 
 export default function DailyPlan({rows = [], notes = ''}) {
@@ -9,6 +13,7 @@ export default function DailyPlan({rows = [], notes = ''}) {
     {!days.length && <p className="daily-plan-empty">尚未安排學習項目。</p>}
     {days.map(day => {
       const items = rows.filter(row => row.date === day).sort((a, b) => (a.start_time || '08:00').localeCompare(b.start_time || '08:00'));
+      // 當天的讀書總分鐘（不含保留空白與固定待辦）。
       const minutes = items.filter(item => kindOf(item) === 'study').reduce((sum, item) => sum + Number(item.minutes || 0), 0);
       return <article className="daily-plan-day" key={day}>
         <header className="daily-plan-heading">

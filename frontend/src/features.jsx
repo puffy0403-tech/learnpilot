@@ -1,13 +1,27 @@
+/**
+ * 主要功能元件：固定事項編輯（Reservations）、週曆（Calendar）、
+ * 讀書倒數計時與提醒（StudyClock）、學習週報／月報（Reports）。
+ */
 import React,{useEffect,useState,useRef} from 'react';
 import ReportCharts from './ReportCharts.jsx';
+// 把 Date 轉成本地時區的 YYYY-MM-DD 字串。
 export const dateISO=d=>`${d.getFullYear()}-${String(d.getMonth()+1).padStart(2,'0')}-${String(d.getDate()).padStart(2,'0')}`;
+// 項目的開始時間：優先用 start_time，否則從內容中找「08:00-…」這類時間範圍，都沒有則預設 08:00。
 const planStart=r=>r.start_time||((r.content||'').match(/(?:^|[^0-9])([0-9]{1,2}:[0-9]{2})\s*[-–—~～至]/)?.[1]?.padStart(5,'0'))||'08:00';
+// HH:MM 轉成當天的分鐘數。
 const timeMinutes=t=>Number((t||'08:00').slice(0,2))*60+Number((t||'08:00').slice(3));
+// 項目類型：study（讀書）、blocked（保留空白）、todo（固定待辦）；舊資料沒有 kind 時依科目名稱判斷。
 const itemKind=r=>['blocked','todo','study'].includes(r.kind)?r.kind:({'保留空白':'blocked','固定待辦':'todo'}[r.subject]||'study');
 const kindName=r=>({blocked:'保留空白',todo:'固定待辦',study:'讀書計畫'}[itemKind(r)]||'讀書計畫');
+// 項目開始時間的時間戳記（毫秒），用於開始學習提醒。
 const stamp=r=>new Date(`${r.date}T${r.start_time||'08:00'}:00`).getTime();
+// 固定事項編輯器：新增、修改、移除「保留空白」與「固定待辦」。
 export function Reservations({items,setItems,start,title='先保留空白時間與固定待辦',description='保留時間不會排入學習。固定待辦也會佔用時段；AI 只安排剩餘空檔（依每日開始時間至 22:00）。'}){return <><h3>{title}</h3><p>{description}</p>{items.map((r,i)=><div className={'planrow reservation-row '+itemKind(r)} key={i}><span className="reservation-kind">{kindName(r)}</span><label>日期<input type="date" value={r.date} onChange={e=>setItems(items.map((x,j)=>j===i?{...x,date:e.target.value}:x))}/></label><label>開始時間<input type="time" value={r.start_time} onChange={e=>setItems(items.map((x,j)=>j===i?{...x,start_time:e.target.value}:x))}/></label><label>分鐘<input type="number" min="1" max="1440" value={r.minutes} onChange={e=>setItems(items.map((x,j)=>j===i?{...x,minutes:e.target.valueAsNumber}:x))}/></label><label>說明<input value={r.content} onChange={e=>setItems(items.map((x,j)=>j===i?{...x,content:e.target.value}:x))}/></label><button className="ghost" onClick={()=>setItems(items.filter((_,j)=>j!==i))}>移除</button></div>)}<div className="actions">{[['blocked','保留空白'],['todo','固定待辦']].map(([kind,label])=><button key={kind} className={'ghost reservation-add '+kind} onClick={()=>setItems([...items,{date:start,start_time:'12:00',minutes:120,subject:label,content:'',kind}])}>＋{label}</button>)}</div></>}
+// 一週行事曆：每列兩小時、共 12 列。點選讀書項目可查看詳情、勾選完成、填寫回饋或開始倒數；
+// 也可切換多選模式，一次完成多個讀書項目。
 export function Calendar({rows,start,onStart,onComplete,onBulkComplete,renderFeedback}) {
+  // 跨越兩小時格子的項目拆成多段，每段只顯示在所屬的格子中；
+  // segment=true 代表這是長項目的其中一段。
   const segments=rows.flatMap((r,itemIndex)=>{
     const beginAt=timeMinutes(planStart(r)),duration=Number(r.minutes),end=beginAt+duration;
     const parts=[];
@@ -28,10 +42,12 @@ export function Calendar({rows,start,onStart,onComplete,onBulkComplete,renderFee
   const dates=Array.from({length:7},(_,i)=>{const d=new Date(start+'T00:00:00');d.setDate(d.getDate()+i);return dateISO(d)});
   const completed=r=>r.kind==='study'&&r.completed===true;
   const label=r=>completed(r)?'✓ 已完成':kindName(r);
+  // 多選時可選取的項目：本週、未完成、已有 plan_item_id 的讀書項目（同一項目的多段只算一次）。
   const eligible=rows.filter(r=>itemKind(r)==='study'&&!r.completed&&r.plan_item_id&&dates.includes(r.date));
   const eligibleIds=[...new Set(eligible.map(r=>r.plan_item_id))];
   const chosen=picked.filter(id=>eligibleIds.includes(id));
   function toggleItem(id){setPicked(current=>current.includes(id)?current.filter(x=>x!==id):[...current,id]);setBulkMessage('');setError('')}
+  // 一次完成所有已選取的讀書項目。
   async function completePicked(){
     if(saving||!chosen.length)return;
     setSaving(true);setError('');setBulkMessage('');
@@ -39,6 +55,7 @@ export function Calendar({rows,start,onStart,onComplete,onBulkComplete,renderFee
     catch(e){setError(e.message||'批次儲存失敗，請重試。')}
     finally{setSaving(false)}
   }
+  // 切換目前點選項目的完成狀態。
   async function changeCompletion(value){
     if(saving||!selected)return;
     setSaving(true);setError('');
@@ -103,14 +120,22 @@ export function Calendar({rows,start,onStart,onComplete,onBulkComplete,renderFee
     </div>}
   </>;
 }
+// 讀書倒數計時器與提醒：
+// - 計時狀態存在 localStorage（依使用者區分），重新整理頁面也不會中斷。
+// - 啟用提醒後，倒數結束或讀書項目開始時間到時，會播放提示音並顯示瀏覽器通知。
+// - controller 讓日曆中的「開始倒計時」按鈕可以啟動計時器。
 export function StudyClock({rows,userId,controller}){const key=`learnpilot-timer-${userId}`;const [timer,setTimer]=useState(()=>{try{return JSON.parse(localStorage.getItem(key))}catch{return null}}),[now,setNow]=useState(Date.now()),[enabled,setEnabled]=useState(false),[alarm,setAlarm]=useState('');const audio=useRef(null),seen=useRef(new Set());
 function ring(text){setAlarm(text);if(enabled&&audio.current){const ctx=audio.current;ctx.resume();for(let i=0;i<3;i++){let o=ctx.createOscillator(),g=ctx.createGain();o.connect(g);g.connect(ctx.destination);o.frequency.value=880;g.gain.value=.15;o.start(ctx.currentTime+i*.4);o.stop(ctx.currentTime+i*.4+.2)}}if(enabled&&window.Notification?.permission==='granted')new Notification('LearnPilot 學習提醒',{body:text})}
+// 供外部呼叫：以讀書項目的分鐘數開始倒數。
 controller.current=r=>{if(!(r.minutes>0))return;setTimer({label:r.subject,end:Date.now()+r.minutes*60000,left:r.minutes*60000,running:true})};
 useEffect(()=>{localStorage.setItem(key,JSON.stringify(timer))},[timer,key]);useEffect(()=>{let id=setInterval(()=>setNow(Date.now()),1000);return()=>clearInterval(id)},[]);
+// 每秒檢查：倒數是否結束，以及是否有讀書項目在這一分鐘內開始（每個項目只提醒一次）。
 useEffect(()=>{if(timer?.running&&timer.end<=now){setTimer({...timer,running:false,left:0});ring(`${timer.label}：讀書倒計時結束！`)}if(enabled)for(const r of rows){if(r.kind&&r.kind!=='study')continue;let t=stamp(r),id=`${r.date}/${r.start_time}/${r.subject}`;if(now>=t&&now<t+60000&&!seen.current.has(id)){seen.current.add(id);ring(`開始學習：${r.subject}（${r.minutes} 分鐘）`)}}},[now,enabled]);let left=timer?Math.max(0,timer.running?timer.end-now:timer.left):0;
 return <section className="clock"><div className="actions"><button className="ghost" onClick={async()=>{try{audio.current ||= new (window.AudioContext||window.webkitAudioContext)();await audio.current.resume();setEnabled(true);if(window.Notification&&Notification.permission==='default')await Notification.requestPermission()}catch{setAlarm('瀏覽器無法播放音效，仍會顯示畫面提醒。')}}}>{enabled?'提醒音效已啟用':'啟用學習提醒與鬧鐘'}</button><small>頁面開啟時提醒；關閉網頁不會響鈴。</small></div>{timer&&<><b>{timer.label} · {String(Math.floor(left/3600000)).padStart(2,'0')}:{String(Math.floor(left/60000)%60).padStart(2,'0')}:{String(Math.ceil(left/1000)%60).padStart(2,'0')}</b><div className="actions"><button onClick={()=>setTimer({...timer,running:!timer.running,left,end:Date.now()+left})} disabled={left===0}>{timer.running?'暫停':'繼續'}</button><button className="ghost" onClick={()=>setTimer(null)}>結束計時</button></div></>}{alarm&&<p role="alert" className="success">{alarm} <button className="ghost" onClick={()=>setAlarm('')}>關閉提醒</button></p>}</section>}
+// 學習週報／月報：選擇類型與期間內任一天後自動向後端取得預覽，可儲存為報告快照。
 export function Reports({logs,goals,onSave,busy,request}){
  const [mode,S]=useState('week'),[anchor,A]=useState(dateISO(new Date())),[preview,P]=useState(null),[error,E]=useState(''),[loading,L]=useState(false),[retry,R]=useState(0);
+ // 期間或資料變動時重新取得預覽；active 旗標避免較晚回來的舊請求覆蓋新結果。
  useEffect(()=>{let active=true;L(true);E('');P(null);request(`/reports/preview?mode=${mode}&anchor=${anchor}`,undefined,'GET').then(r=>{if(active)P(r)}).catch(e=>{if(active)E(e.message)}).finally(()=>{if(active)L(false)});return()=>{active=false}},[mode,anchor,logs,goals,request,retry]);
  const entries=preview?JSON.parse(preview.snapshot).logs:[];
  return <section><h2>產生學習週報／月報</h2><div className="grid"><label>報告類型<select value={mode} onChange={e=>S(e.target.value)}><option value="week">每週</option><option value="month">每月</option></select></label><label>選擇期間內日期<input type="date" value={anchor} onChange={e=>e.target.value&&A(e.target.value)}/></label></div>{loading&&<p role="status">正在計算報告與學習成效…</p>}{error&&<p className="error" role="alert">{error}<button className="ghost" onClick={()=>R(n=>n+1)}>重試</button></p>}{preview&&<><ReportCharts report={preview}/><p><small>依目前紀錄、回饋與目標計算；月目標按該月天數 ÷ 7 換算。儲存後保留當時內容。</small></p><div className="actions"><button disabled={busy||loading} onClick={()=>onSave({mode,anchor})}>儲存報告到我的帳號</button><button className="ghost" onClick={()=>{const url=URL.createObjectURL(new Blob([preview.content],{type:'text/plain;charset=utf-8'}));const a=document.createElement('a');a.href=url;a.download=`LearnPilot-${mode}-${preview.period_start}.txt`;a.click();URL.revokeObjectURL(url)}}>下載報告</button></div><details><summary>本期學習筆記與困難點</summary>{entries.map(r=><article key={r.id}>{r.study_date} · {r.subject}：{r.note||'無筆記'}{r.feedback&&<p>主題：{r.feedback.topic||'未填'} · 困難點：{r.feedback.difficulty||'未填'}</p>}</article>)}</details></>}</section>

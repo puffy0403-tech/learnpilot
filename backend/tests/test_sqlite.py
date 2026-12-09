@@ -1,3 +1,4 @@
+"""測試：SQLite 帳號登入、通用資料表 CRUD 與帳號資料隔離。"""
 import tempfile
 from pathlib import Path
 import unittest

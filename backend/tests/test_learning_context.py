@@ -1,3 +1,4 @@
+"""測試：提供給 AI 的個人學習資料（目標、紀錄、回饋、每週進度）。"""
 import json
 from datetime import date
 

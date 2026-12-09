@@ -1,8 +1,10 @@
-"""Account-scoped feedback views and descriptive learning metrics."""
+"""學習紀錄的回饋檢視與描述性學習成效指標（只取目前帳號的資料）。"""
 from collections import Counter, defaultdict
 
+# 理解程度（自評）的等級名稱。
 LEVELS={1:'不太理解',2:'部分理解',3:'能獨立完成',4:'能向別人解釋'}
 
+# 替學習紀錄附上對應的回饋（feedback 欄位，沒有則為 None）。
 def log_views(c, rows):
     logs=[dict(r) for r in rows]
     if not logs:
@@ -12,10 +14,15 @@ def log_views(c, rows):
         log['feedback']=feedback.get(log['id'])
     return logs
 
+# 計算期間內的學習成效指標（描述性統計，不合成總分）：
+# - 計畫完成率：只算各週目前選用的計畫版本中，截至今天應完成的讀書項目。
+# - 預計與實際時間比較：只納入有預計時間且由使用者手動或自行回報時間的紀錄。
+# - 理解程度分布、未評估筆數。
+# - 理解變化：同科目同主題、跨兩天以上的回饋，比較第一次與最近一次自評。
 def effectiveness(c,user_id,start,end,logs):
     from learning_context import current_date
     cutoff=min(str(end),str(current_date()))
-    # One current version per week, so copies of a plan do not inflate counts.
+    # 每週只取一個目前版本（優先最近選用的，其次最新建立的），避免同一週的計畫副本重複計算。
     items=[dict(r) for r in c.execute('''WITH chosen AS (
         SELECT id,ROW_NUMBER() OVER(PARTITION BY week_start ORDER BY selected_at IS NOT NULL DESC,selected_at DESC,id DESC) AS rank
         FROM plans WHERE user_id=?)
@@ -38,6 +45,7 @@ def effectiveness(c,user_id,start,end,logs):
         estimated_records=sum(l['time_source']=='planned' for l in logs),unknown_time_records=sum(l['time_source']=='legacy' for l in logs),
         understanding_distribution=dict(distribution),unrated_records=sum(not l.get('feedback') or l['feedback']['understanding'] is None for l in logs),trends=trends)
 
+# 把成效指標轉成報告中的中文文字段落。
 def effectiveness_text(m):
     rate='尚無應完成項目' if m['completion_rate'] is None else f"{m['completed_items']}/{m['due_items']} 項（{m['completion_rate']*100:.0f}%）"
     comparison='尚無同時具有預計與實際時間的紀錄' if not m['comparison_records'] else f"{m['comparison_records']} 筆，預計 {m['planned_minutes']:g} 分鐘，實際 {m['actual_minutes']:g} 分鐘，差異 {m['actual_minutes']-m['planned_minutes']:+g} 分鐘"

@@ -1,3 +1,4 @@
+"""測試：計畫編號（LP-000001）的配發與唯一性。"""
 import pytest
 from fastapi.testclient import TestClient
 import database

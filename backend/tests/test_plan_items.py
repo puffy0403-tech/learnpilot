@@ -1,3 +1,4 @@
+"""測試：計畫文字與 plan_items 資料列的同步及舊資料搬移。"""
 import json
 import sqlite3
 

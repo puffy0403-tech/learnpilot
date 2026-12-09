@@ -1,3 +1,4 @@
+"""測試：讀書項目完成勾選與自動學習紀錄的同步。"""
 from datetime import date
 
 import pytest

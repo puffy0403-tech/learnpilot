@@ -1,3 +1,4 @@
+"""測試：學習週報／月報的預覽與儲存快照。"""
 import json
 import pytest
 from fastapi.testclient import TestClient

@@ -1,10 +1,16 @@
+/**
+ * 學習報告圖表：依報告快照繪製各科時間、計畫完成率、預計與實際時間、理解程度分布與理解變化。
+ */
 import React from 'react';
 import {understandingLabels} from './LearningFeedback.jsx';
+// 轉成非負數；無效值視為 0。
 const number=value=>Number.isFinite(Number(value))?Math.max(0,Number(value)):0;
 const format=value=>new Intl.NumberFormat('zh-TW',{maximumFractionDigits:1}).format(number(value));
+// 水平長條圖的一列。
 function Bar({label,value,max,color='green',unit='分鐘'}){
  return <div className="report-bar"><div className="report-bar-caption"><span>{label}</span><strong>{format(value)} {unit}</strong></div><div className="report-bar-track" aria-hidden="true"><span className={'report-bar-fill '+color} style={{width:`${max>0?Math.min(100,number(value)/max*100):0}%`}}/></div></div>
 }
+// snapshot 無法解析時，只顯示文字報告。
 export default function ReportCharts({report}){
  let snapshot;
  try{snapshot=typeof report.snapshot==='string'?JSON.parse(report.snapshot):report.snapshot;if(!snapshot||!Array.isArray(snapshot.logs))throw Error()}
@@ -12,6 +18,7 @@ export default function ReportCharts({report}){
  const logs=snapshot.logs,goals=snapshot.goals||[],metrics=snapshot.effectiveness;
  const total=logs.reduce((sum,l)=>sum+number(l.minutes),0);
  const subjects=[...new Set([...logs.map(l=>l.subject),...goals.map(g=>g.subject)])];
+ // 各科紀錄分鐘與本期目標分鐘（月報目標 = 每週目標 × 當月天數 / 7）。
  const rows=subjects.map(subject=>({subject,minutes:logs.filter(l=>l.subject===subject).reduce((sum,l)=>sum+number(l.minutes),0),target:number(goals.find(g=>g.subject===subject)?.weekly_hours)*60*(report.mode==='month'?number(report.period_end?.slice(8,10))/7:1)}));
  const maximum=Math.max(1,...rows.flatMap(r=>[r.minutes,r.target]));
  const due=number(metrics?.due_items),done=Math.min(due,number(metrics?.completed_items)),percent=due?Math.round(done/due*100):0;
@@ -20,6 +27,7 @@ export default function ReportCharts({report}){
  const ratings=levels.reduce((sum,l)=>sum+l.count,0);
  const compared=number(metrics?.comparison_records),planned=number(metrics?.planned_minutes),actual=number(metrics?.actual_minutes);
  const trends=metrics?.trends||[];
+ // 沿用預計時間與來源未確認的紀錄數，顯示在資料說明中。
  const estimated=logs.filter(l=>l.time_source==='planned').length,unknown=logs.filter(l=>!l.time_source||l.time_source==='legacy').length;
  return <div className="report-dashboard" aria-label="學習時間與學習成效圖表">
   <div className="report-overview"><div><small>本期學習時間</small><strong>{format(total/60)} <span>小時</span></strong><small>{format(total)} 分鐘</small></div><div><small>學習紀錄</small><strong>{logs.length} <span>筆</span></strong></div><div><small>學習天數</small><strong>{new Set(logs.map(l=>l.study_date)).size} <span>天</span></strong></div></div>

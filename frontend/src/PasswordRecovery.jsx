@@ -1,5 +1,9 @@
+/**
+ * 忘記密碼／重設密碼畫面。
+ */
 import React, {useState} from 'react';
 
+// 從網址 #reset_token=… 取出重設 token，並立即從網址列移除，避免留在瀏覽紀錄或被分享出去。
 export function consumeResetToken() {
   const params = new URLSearchParams(window.location.hash.slice(1));
   const token = params.get('reset_token') || '';
@@ -11,6 +15,7 @@ export function consumeResetToken() {
   return token;
 }
 
+// 有 token 時為「設定新密碼」模式，否則為「申請重設連結」模式。
 export default function PasswordRecovery({token, request, onBack, onReset}) {
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState('');

@@ -1,9 +1,13 @@
+/**
+ * 顯示某份計畫綁定的原始 AI 對話快照；展開時才讀取，並可從這段對話接續規劃。
+ */
 import React, {useEffect, useRef, useState} from 'react';
 
 export default function PlanConversation({planId, request, onContinue, continuationBusy=false}) {
   const [result, setResult] = useState(null);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState('');
+  // active 為版本號：元件卸載後遞增，讓尚未完成的請求不會再更新狀態；loading 防止重複送出。
   const active = useRef(0);
   const loading = useRef(false);
   useEffect(() => () => {active.current++;}, []);

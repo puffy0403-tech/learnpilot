@@ -1,9 +1,10 @@
-"""Preflight for the Windows launcher; do not terminate other processes."""
+"""Windows 啟動腳本的事前檢查；只檢查並提示，不會結束其他程式。"""
 import socket
 from pathlib import Path
 from dotenv import load_dotenv
 
 
+# 嘗試綁定本機連接埠，成功代表目前沒有其他程式占用。
 def port_available(port):
     with socket.socket() as probe:
         try:
@@ -13,6 +14,8 @@ def port_available(port):
             return False
 
 
+# 確認後端 8000 與前端 5173 連接埠可用，並顯示目前使用的資料庫位置。
+# 回傳 0 表示可以啟動，1 表示連接埠被占用。
 def main():
     busy = [p for p in (8000, 5173) if not port_available(p)]
     if busy:

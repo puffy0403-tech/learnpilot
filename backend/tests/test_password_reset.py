@@ -1,3 +1,4 @@
+"""測試：忘記密碼與重設密碼流程（頻率限制、寄信失敗處理、不洩漏帳號是否存在）。"""
 import httpx
 import pytest
 from fastapi.testclient import TestClient

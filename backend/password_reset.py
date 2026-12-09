@@ -1,3 +1,9 @@
+"""忘記密碼與重設密碼。
+
+流程：使用者申請 → 產生一次性 token（只存雜湊，30 分鐘有效）→ 透過 Resend 寄出重設連結
+→ 使用者開啟連結設定新密碼 → 清除該帳號所有登入 session 與重設 token。
+為了不洩漏帳號是否存在，無論 Email 是否註冊，回應內容都完全相同。
+"""
 import hashlib
 import logging
 import os
@@ -13,18 +19,23 @@ import database
 
 router = APIRouter()
 logger = logging.getLogger('uvicorn.error.password_reset')
+# 申請重設後一律回傳的固定訊息。
 NOTICE = '申請已收到。若此 Email 已註冊，我們將嘗試寄出重設連結；請檢查收件匣與垃圾郵件。若未收到，請等 60 秒後重試或聯絡管理者。'
 
 
+# 申請重設密碼的請求。
 class ForgotPassword(BaseModel):
     email: str = Field(min_length=3, max_length=254)
 
 
+# 以重設 token 設定新密碼的請求。
 class ResetPassword(BaseModel):
     token: str = Field(min_length=32, max_length=256)
     password: str = Field(min_length=6, max_length=256)
 
 
+# 讀取寄信設定（Resend 金鑰、寄件者、重設頁網址）。網址必須是 https，
+# 只有 localhost 允許 http，且不可帶帳密或 #片段；設定不完整時回 503。
 def mail_settings():
     key = os.getenv('RESEND_API_KEY', '').strip()
     sender = os.getenv('RESET_EMAIL_FROM', '').strip()
@@ -36,9 +47,11 @@ def mail_settings():
     return key, sender, url
 
 
+# 透過 Resend 寄出重設密碼信，成功回傳 True。
+# 失敗時依錯誤類型記錄固定的處理建議（不記錄服務商回應內容），並回傳 False。
 def deliver_reset(email, token, settings):
     key, sender, url = settings
-    # The fragment is never sent to the frontend HTTP server or in Referer headers.
+    # token 放在網址 # 之後：瀏覽器不會把這段送到伺服器，也不會出現在 Referer 標頭中。
     link = f'{url}#reset_token={token}'
     try:
         with httpx.Client(timeout=15) as client:
@@ -68,7 +81,7 @@ def deliver_reset(email, token, settings):
             reason = 'MAIL_LIMIT: 寄信額度或頻率受限，請查看 Resend 用量後稍候重試。'
         else:
             reason = 'MAIL_REJECTED: 寄信服務拒絕請求，請到 Resend Logs 查看原因。'
-        # Log fixed guidance only: provider error bodies may echo secrets or PII.
+        # 只記錄固定的處理建議：服務商的錯誤內容可能夾帶金鑰或個人資料。
         logger.warning('%s HTTP %s', reason, status)
         return False
     except httpx.HTTPError:
@@ -76,12 +89,16 @@ def deliver_reset(email, token, settings):
         return False
 
 
+# 寄信失敗時刪除剛建立的重設 token，避免留下無法使用的記錄。
 def deliver_and_cleanup(email, token, settings):
     if not deliver_reset(email, token, settings):
         with database.connect() as c:
             c.execute('DELETE FROM password_resets WHERE token_hash=?', (database.token_hash(token),))
 
 
+# 申請重設密碼：
+# - 同一 Email 60 秒內、同一連線來源 10 秒內只受理一次（記錄存在資料庫，重啟也有效）。
+# - 帳號存在才建立 token，並在回應送出後才於背景寄信。
 @router.post('/auth/forgot-password')
 def forgot_password(p: ForgotPassword, request: Request, background_tasks: BackgroundTasks):
     settings = mail_settings()
@@ -89,8 +106,8 @@ def forgot_password(p: ForgotPassword, request: Request, background_tasks: Backg
     if '@' not in email:
         raise HTTPException(422, 'Email 格式有誤')
     now = int(time.time())
-    # Use the actual peer, not user-supplied forwarded headers. Rate limiting is
-    # persisted across workers and restarts. Unknown accounts take the same path.
+    # 使用實際連線來源，而非使用者可偽造的轉送標頭。頻率限制記錄存在資料庫，
+    # 多個 worker 或重啟後都有效；不存在的帳號也走相同流程。
     peer = request.client.host if request.client else 'unknown'
     buckets = [('email:' + email, 60), ('peer:' + peer, 10)]
     with database.connect() as c:
@@ -110,15 +127,16 @@ def forgot_password(p: ForgotPassword, request: Request, background_tasks: Backg
         digest = database.token_hash(token)
         if user:
             c.execute('INSERT INTO password_resets VALUES(?,?,?)', (digest, user['id'], now + 1800))
-    # Send after responding, so provider latency does not reveal account existence.
+    # 回應送出後才寄信，避免寄信耗時的差異透露帳號是否存在。
     if user:
         background_tasks.add_task(deliver_and_cleanup, email, token, settings)
     else:
         logger.warning('MAIL_ACCOUNT_NOT_FOUND: 此重設申請未符合目前資料庫的帳號；不寄送郵件。請確認註冊 Email 及正在使用的資料庫。')
-    # Never disclose account existence, delivery state or reset tokens.
+    # 絕不透露帳號是否存在、寄送狀態或重設 token。
     return {'message': NOTICE}
 
 
+# 以重設 token 設定新密碼；成功後讓該帳號所有裝置登出，並作廢其他重設連結。
 @router.post('/auth/reset-password')
 def reset_password(p: ResetPassword, response: Response):
     digest = database.token_hash(p.token)

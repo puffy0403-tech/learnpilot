@@ -1,5 +1,9 @@
+/**
+ * 每日一句學習鼓勵語：依日期輪替，跨過午夜或切回頁面時自動更新。
+ */
 import React, {useEffect, useState} from 'react';
 
+// 鼓勵語清單，每天依序顯示一句。
 const messages = [
   '把目標化為每天看得見的進步。',
   '今天多懂一點，明天就多一分自信。',
@@ -35,7 +39,7 @@ const messages = [
 ];
 
 export function encouragementForDate(date = new Date()) {
-  // Use the browser's calendar date; UTC arithmetic avoids DST day-length shifts.
+  // 以瀏覽器的本地日期計算第幾天；用 UTC 換算可避免日光節約時間造成一天長度不同。
   const day = Math.floor(Date.UTC(date.getFullYear(), date.getMonth(), date.getDate()) / 86400000);
   return messages[((day % messages.length) + messages.length) % messages.length];
 }
@@ -44,6 +48,7 @@ export default function DailyEncouragement() {
   const [message, setMessage] = useState(encouragementForDate);
   useEffect(() => {
     let timer;
+    // 更新為今天的鼓勵語，並設定在下一個午夜再更新一次。
     function refresh() {
       const now = new Date();
       setMessage(encouragementForDate(now));

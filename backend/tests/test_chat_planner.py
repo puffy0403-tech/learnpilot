@@ -1,3 +1,4 @@
+"""測試：AI 對話規劃流程，包含對話版本控制、草稿驗證與排程（make_plan）。"""
 import asyncio
 from datetime import date, timedelta
 from pathlib import Path

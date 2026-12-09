@@ -1,3 +1,4 @@
+"""測試：Gemini REST API 的請求格式、結構化輸出相容處理與錯誤訊息遮蔽。"""
 import asyncio
 import json
 import httpx

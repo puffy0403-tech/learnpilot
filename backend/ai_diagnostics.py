@@ -1,7 +1,8 @@
+"""把 AI 服務的例外轉成使用者看得懂、可據以處理的中文訊息。"""
 import asyncio
 
 def failure_message(exc):
-    """Return actionable categories, never raw provider text or credentials."""
+    """依錯誤類型回傳處理建議；不會帶出服務商原始訊息或金鑰等敏感內容。"""
     code = getattr(exc, 'code', None) or getattr(exc, 'status_code', None)
     if isinstance(exc, (ImportError, ModuleNotFoundError)):
         return '缺少 Gemini 套件：請用後端的 Python 安裝 requirements.txt。'

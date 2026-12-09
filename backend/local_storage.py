@@ -1,15 +1,17 @@
-"""Local database selection and explicit, backed-up recovery of existing data."""
+"""本機資料庫位置的選擇，以及經使用者確認、先備份再進行的資料還原。"""
 import os
 import sqlite3
 from datetime import datetime
 from pathlib import Path
 
 
+# 決定預設的資料庫位置。
 def default_database_path(backend_dir, local_appdata=None):
     backend_dir = Path(backend_dir)
     legacy = backend_dir / 'data' / 'learnpilot.db'
-    # Keep working installations on their existing database. Fresh Windows
-    # downloads share user data outside the replaceable source checkout.
+    # 已在使用的安裝繼續使用原本 backend/data 下的資料庫；
+    # 新下載的 Windows 版本則把資料放在 %LOCALAPPDATA%\LearnPilot，
+    # 這樣替換程式碼資料夾時資料不會跟著消失。
     if legacy.is_file():
         return legacy
     appdata = local_appdata if local_appdata is not None else (os.getenv('LOCALAPPDATA') if os.name == 'nt' else None)
@@ -18,6 +20,8 @@ def default_database_path(backend_dir, local_appdata=None):
     return legacy
 
 
+# 以唯讀方式檢查資料庫：完整性檢查通過、具備必要的資料表與欄位，
+# 回傳各資料表的筆數；不符合時拋出 ValueError。
 def inspect_database(path):
     path = Path(path).resolve(strict=True)
     with sqlite3.connect(path.as_uri() + '?mode=ro', uri=True) as c:
@@ -34,6 +38,7 @@ def inspect_database(path):
         return {table: c.execute(f'SELECT count(*) FROM {table}').fetchone()[0] for table in required}
 
 
+# 用 SQLite 線上備份 API 複製整個資料庫（來源以唯讀開啟）。
 def copy_snapshot(source, destination):
     source, destination = Path(source).resolve(strict=True), Path(destination).resolve()
     if source == destination:
@@ -45,7 +50,11 @@ def copy_snapshot(source, destination):
 
 
 def restore_database(source, destination):
-    """User-approved whole-database restore, never an account merge."""
+    """經使用者同意後整份替換資料庫（不會合併帳號）。
+
+    先檢查來源、備份目前資料庫，複製後清除所有登入 session 與重設密碼記錄，
+    最後確認筆數與來源一致；回傳備份檔路徑（原本沒有資料庫則為 None）。
+    """
     source, destination = Path(source).resolve(strict=True), Path(destination).resolve()
     counts = inspect_database(source)
     if not counts['users']:

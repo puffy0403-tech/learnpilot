@@ -1,4 +1,4 @@
-"""Provider adapter. Keys stay on the backend; errors never include provider bodies."""
+"""AI 服務商（OpenAI／Gemini）的轉接層。金鑰只留在後端；錯誤訊息不會帶出服務商的原始回應內容。"""
 import asyncio
 import json
 import os
@@ -7,6 +7,8 @@ from urllib.parse import quote
 from fastapi import HTTPException
 
 
+# 讀取 AI 設定。AI_PROVIDER=auto 時，有 OPENAI_API_KEY 就用 OpenAI，否則用 Gemini。
+# 回傳是否已設定、服務商、模型名稱與給使用者看的提示訊息（只檢查設定是否齊全，不實際連線）。
 def configuration():
     provider = os.getenv('AI_PROVIDER', 'auto').strip().lower()
     if provider == 'auto':
@@ -19,6 +21,8 @@ def configuration():
             'message': '已讀取設定；實際可用性於傳送時確認。' if key and model else '請在 backend/.env 設定 OPENAI_API_KEY 與 OPENAI_MODEL，或 Gemini 設定，並重新啟動後端。'}
 
 
+# Gemini REST API 回傳錯誤時拋出。服務商原始訊息只存在屬性中供判斷原因，
+# 不會出現在例外訊息或日誌裡。
 class GeminiAPIError(RuntimeError):
     def __init__(self, status_code, error):
         self.status_code = status_code
@@ -26,10 +30,13 @@ class GeminiAPIError(RuntimeError):
         self.provider_status = error.get('status', '') if isinstance(error, dict) else ''
         self.provider_message = str(error.get('message', '')) if isinstance(error, dict) else ''
         self.provider_details = error.get('details', []) if isinstance(error, dict) else []
-        # Do not include raw provider output in the exception or logs.
+        # 例外訊息與日誌中都不放服務商的原始輸出。
         super().__init__('Gemini API request failed')
 
 
+# 依 Gemini 錯誤訊息與 details 分類失敗原因：
+# api_key（金鑰無效）、key_restriction（金鑰限制）、region（地區）、billing（計費）、
+# schema（輸出格式不被接受）或 other。
 def gemini_reason(exc):
     message = getattr(exc, 'provider_message', '').lower()
     details = getattr(exc, 'provider_details', [])
@@ -48,7 +55,7 @@ def gemini_reason(exc):
 
 
 def sanitized_provider_detail(exc):
-    """Return a bounded diagnostic; never expose keys or full response bodies."""
+    """回傳長度受限、已遮蔽金鑰的診斷訊息，不會暴露金鑰或完整回應內容。"""
     detail=getattr(exc,'provider_message','')
     for key_name in ('GEMINI_API_KEY','GOOGLE_API_KEY','OPENAI_API_KEY'):
         key=os.getenv(key_name,'').strip()
@@ -64,6 +71,7 @@ def sanitized_provider_detail(exc):
     return prefix+(detail[:500] or '服務未提供進一步資訊。')
 
 
+# 把各種例外轉成安全、可據以處理的中文錯誤訊息（不含金鑰或完整回應內容）。
 def safe_failure(exc):
     status = getattr(exc, 'status_code', None) or getattr(exc, 'code', None)
     if isinstance(exc, GeminiAPIError):
@@ -101,6 +109,8 @@ def safe_failure(exc):
     return 'AI 服務暫時無法連線，請檢查網路或稍後重試。'
 
 
+# 把 Pydantic 模型的 JSON Schema 轉成 Gemini 可接受的格式：
+# 展開 $ref 參照、移除 title/default，並把「可為 null 的單一型別」改寫成型別陣列。
 def gemini_schema(output_type):
     """Inline simple Pydantic schemas without legacy SDK schema conversion."""
     root = output_type.model_json_schema()
@@ -116,13 +126,15 @@ def gemini_schema(output_type):
                 raise ValueError('unsupported schema reference')
             value={**definitions[ref.split('/')[-1]], **{k:v for k,v in value.items() if k!='$ref'}}
         result={k:walk(v) for k,v in value.items() if k not in ('$defs','title','default')}
-        # All unions in our planner are nullable scalar fields.
+        # 本專案規劃模型中的聯合型別都只是「可為 null 的純量欄位」。
         if 'anyOf' in result and all(set(x)=={'type'} for x in result['anyOf']):
             result['type']=[x['type'] for x in result.pop('anyOf')]
         return result
     return walk(root)
 
 
+# 從 Gemini 回應取出第一個候選結果的文字（略過思考內容）。
+# 若指定 output_type，以嚴格模式驗證 JSON 並轉成該 Pydantic 模型。
 def parse_gemini_response(data, output_type):
     candidates=data.get('candidates') or []
     if not candidates:
@@ -133,7 +145,7 @@ def parse_gemini_response(data, output_type):
     text=''.join(p.get('text','') for p in candidate.get('content',{}).get('parts',[]) if not p.get('thought'))
     if not text.strip():
         raise ValueError('empty')
-    # JSON-only compatibility mode may return a single fenced JSON object.
+    # 「只輸出 JSON」相容模式下，模型可能用 ```json 程式碼區塊包住結果，先剝掉外框。
     if output_type:
         match=re.fullmatch(r'\s*```(?:json)?\s*([\s\S]*?)\s*```\s*', text)
         if match:
@@ -142,6 +154,9 @@ def parse_gemini_response(data, output_type):
     return text
 
 
+# 呼叫 Gemini generateContent REST API。
+# 若要求結構化輸出：結構簡單時直接附上 schema；結構有巢狀定義時改用「只輸出 JSON」模式，
+# 把 schema 寫進系統指示。若 API 以 400 拒絕 schema，會依錯誤類型改用相容的參數重送一次。
 async def ask_gemini(instructions, messages, model, output_type=None):
     import httpx
     model=model.removeprefix('models/')
@@ -152,8 +167,8 @@ async def ask_gemini(instructions, messages, model, output_type=None):
         'contents':[{'role':'model' if m['role']=='assistant' else 'user','parts':[{'text':m['content']}]} for m in messages],
     }
     schema=gemini_schema(output_type) if output_type else None
-    # Nested calendar drafts use JSON-only mode to avoid provider-side schema
-    # depth/union constraints; all original local validation still applies.
+    # 有巢狀結構的行事曆草稿改用「只輸出 JSON」模式，避開服務端對 schema 深度與聯合型別的限制；
+    # 回傳後仍會在本機做完整驗證。
     json_only=bool(output_type and output_type.model_json_schema().get('$defs'))
     if schema:
         text_format={'mimeType':'application/json'}
@@ -182,19 +197,21 @@ async def ask_gemini(instructions, messages, model, output_type=None):
                 raise
             message=exc.provider_message.lower()
             if any(x in message for x in ('unknown name','unknown field','unrecognized','not found')):
-                # Older API deployments use responseJsonSchema.
+                # 舊版 API 不認得 responseFormat，改用 responseMimeType／responseJsonSchema。
                 generation={'responseMimeType':'application/json'}
                 if not json_only:
                     generation['responseJsonSchema']=schema
             else:
-                # For a rejected schema, JSON-only output still undergoes the
-                # same strict Pydantic and scheduling validation locally.
+                # schema 本身被拒時改用「只輸出 JSON」，結果仍會經過本機相同的 Pydantic 與排程驗證。
                 generation={'responseMimeType':'application/json'}
                 payload['systemInstruction']['parts'][0]['text']+='\n只輸出一個JSON物件，所有欄位符合以下JSON Schema，不要加入其他欄位：\n'+json.dumps(schema,ensure_ascii=False)
             payload['generationConfig']=generation
             return await send(payload)
 
 
+# 統一的 AI 呼叫入口：依設定選用 OpenAI（Responses API）或 Gemini。
+# 回傳（結果, 來源標籤，例如「OpenAI · gpt-4.1-mini」）。
+# 任何失敗都轉成 HTTP 503 與安全的中文說明；output_type 為 Pydantic 模型時回傳結構化結果。
 async def ask_ai(instructions, messages, output_type=None):
     cfg = configuration()
     if not cfg['configured']:

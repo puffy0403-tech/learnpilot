@@ -1,3 +1,7 @@
+/**
+ * 學習紀錄歷史：依科目、日期區間與關鍵字（科目、筆記、回饋主題與困難點）篩選。
+ * 實際每筆紀錄的呈現方式由 renderLog 決定。
+ */
 import React, {useState} from 'react';
 
 export default function StudyLogHistory({user, logs, renderLog}) {

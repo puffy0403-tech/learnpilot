@@ -1,3 +1,4 @@
+"""測試：計畫文字的解析、序列化與時間排程規則。"""
 import unittest
 from datetime import date, timedelta
 from planning import editable_plan_data, serialize_editable_plan
