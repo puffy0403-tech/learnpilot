@@ -60,6 +60,8 @@ from reports import router as reports_router
 app.include_router(reports_router)
 from feedback import router as feedback_router
 app.include_router(feedback_router)
+from plan_assistant import router as assistant_router
+app.include_router(assistant_router)
 
 # 健康檢查，供啟動腳本確認後端已就緒。
 @app.get("/health")
